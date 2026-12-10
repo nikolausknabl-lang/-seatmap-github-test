@@ -1,6 +1,9 @@
+import { decodeInventory } from "./seatmodel-api.js";
 import { chromium } from "playwright";
 import fs from "fs";
 import path from "path";
+
+process.env.TZ = "Europe/Berlin";
 
 const START_URL = "https://tickets.staatstheater.bayern/rth.webshop/";
 const MAX_EVENTS = Number(process.env.MAX_EVENTS || 999);
@@ -12,7 +15,7 @@ const RUN_TIMESTAMP = new Date()
   .replace(/\..+$/, "")
   .replace(/:/g, "-");
 const OUTPUT_DIR = path.join(OUTPUT_ROOT, RUN_TIMESTAMP);
-const SEATMODEL_VENUES = new Set(["resi", "cuv", "marstall"]);
+const SEATMODEL_VENUES = new Set(["resi", "cuv", "marstall", "marstall-salon", "aussicht"]);
 const KNOWN_VENUES = new Set(["resi", "cuv", "marstall", "marstall-salon", "aussicht"]);
 const PUBLIC_API_PREFIX = "https://public-api.eventim.com/seatmap/api/public/";
 const PLACEHOLDER_PNG_BASE64 =
@@ -184,7 +187,7 @@ async function writeSeatmodelSidecar(page, filenameBase, {
   const sidecarPath = outputPath(`${filenameBase}.seatmodel.json`);
 
   try {
-    const payload = await page.evaluate((context) => {
+    let payload = await page.evaluate((context) => {
       const { apiAvailability = null, apiMapping = null } = context || {};
 
       function normalize(text) {
@@ -451,6 +454,21 @@ async function writeSeatmodelSidecar(page, filenameBase, {
       apiMapping,
     });
 
+    if (!payload.seats.length && apiMapping && apiAvailability) {
+      const seats = decodeInventory(apiMapping, apiAvailability, payload.priceCategoryInfos);
+      payload = { ...payload, seats, seats_count: seats.length, has_api_inventory: true,
+        capture_mode: "svg_api_inventory", unique_seat_ids: new Set(seats.map(s => s.seat_id)).size,
+        public_free: seats.filter(s => s.availability === 1).length,
+        public_sold: seats.filter(s => s.availability === 2).length,
+        public_sale_total: seats.filter(s => s.availability === 1 || s.availability === 2).length,
+        displayed_total: seats.filter(s => s.displayed).length, dom_total: seats.length,
+        availability_counts: seats.reduce((counts, s) => { counts[s.availability] = (counts[s.availability] || 0) + 1; return counts; }, {}),
+      };
+      console.log(`SVG inventory decoded: ${seats.length} seats, ${seats.filter(s => s.availability === 1).length} free, ${seats.filter(s => s.availability === 2).length} unavailable`);
+    }
+    if ((!payload.has_current_area && !payload.has_api_inventory) || !payload.seats.length) {
+      throw new Error("Seatmap model contains no seats; refusing an empty measurement");
+    }
     fs.writeFileSync(sidecarPath, `${JSON.stringify(payload, null, 2)}\n`);
     console.log(`Seatmodel-Sidecar gespeichert: ${sidecarPath}`);
     return sidecarPath;
@@ -575,7 +593,7 @@ async function waitForSeatmapOrPreview(page, timeout = 12000) {
       }
 
       const bodyText = document.body?.innerText || "";
-      const hasLeaflet = !!document.querySelector(".leaflet-container");
+      const hasLeaflet = !!document.querySelector(".leaflet-container, #seatmap[ready='true'] svg [data-role='seat']");
       const hasCanvas = !!document.querySelector(".leaflet-container canvas, canvas");
       const hasPreviewHeading = /Saalplan-Vorschau|Seating chart preview/i.test(bodyText);
       const hasPlatzgruppe = /Platzgruppe/i.test(bodyText);
@@ -643,7 +661,7 @@ async function ensureEventListReady(page, index) {
 async function clickMoreIfPossible(page) {
   const beforeCards = await getEventCards(page);
 
-  const btn = page.locator("button.evt-lm-btn").last();
+  const btn = page.locator("#moreEventsButton, button.evt-lm-btn").last();
 
   if (await btn.count() === 0) {
     console.log("Kein Mehr-Button gefunden");
@@ -749,7 +767,7 @@ async function getEventCards(page) {
       title = title.replace(/\s+/g, " ").trim() || "Vorstellung";
 
       const date = dateMatch
-        ? `${dateMatch[3] || new Date().getFullYear()}-${dateMatch[2].padStart(2, "0")}-${dateMatch[1].padStart(2, "0")}`
+        ? `${dateMatch[3] || (new Date().getFullYear() + (Number(dateMatch[2]) < new Date().getMonth() + 1 - 6 ? 1 : 0))}-${dateMatch[2].padStart(2, "0")}-${dateMatch[1].padStart(2, "0")}`
         : "date-unknown";
 
       const time = timeMatch ? timeMatch[1].replace(":", "-") : "time-unknown";
@@ -956,7 +974,7 @@ async function clickEventCardByIndex(page, index, expectedMeta) {
       title = title.replace(/\s+/g, " ").trim() || "Vorstellung";
 
       const date = dateMatch
-        ? `${dateMatch[3] || new Date().getFullYear()}-${dateMatch[2].padStart(2, "0")}-${dateMatch[1].padStart(2, "0")}`
+        ? `${dateMatch[3] || (new Date().getFullYear() + (Number(dateMatch[2]) < new Date().getMonth() + 1 - 6 ? 1 : 0))}-${dateMatch[2].padStart(2, "0")}-${dateMatch[1].padStart(2, "0")}`
         : "date-unknown";
 
       const time = timeMatch ? timeMatch[1].replace(":", "-") : "time-unknown";
@@ -1025,7 +1043,7 @@ async function clickEventCardByIndex(page, index, expectedMeta) {
       };
     }
 
-    if (card.isSoldOut || !card.hasTickets) {
+    if (card.isSoldOut) {
       return {
         ok: false,
         reason: "soldout",
@@ -1175,7 +1193,7 @@ function extractEventMeta(blockText, venueKey) {
   }
 
   const date = dateMatch
-    ? `${dateMatch[3] || new Date().getFullYear()}-${dateMatch[2].padStart(2, "0")}-${dateMatch[1].padStart(2, "0")}`
+    ? `${dateMatch[3] || (new Date().getFullYear() + (Number(dateMatch[2]) < new Date().getMonth() + 1 - 6 ? 1 : 0))}-${dateMatch[2].padStart(2, "0")}-${dateMatch[1].padStart(2, "0")}`
     : "date-unknown";
 
   const time = timeMatch ? timeMatch[1].replace(":", "-") : "time-unknown";
@@ -1563,6 +1581,7 @@ async function savePreviewSeatmapImage(page, filename) {
   const context = await browser.newContext({
     viewport: { width: 1600, height: 1200 },
     deviceScaleFactor: 4,
+    timezoneId: "Europe/Berlin",
   });
 
   const listPage = await context.newPage();
@@ -1570,12 +1589,16 @@ async function savePreviewSeatmapImage(page, filename) {
   ensureOutputDir();
 
   let currentSeatmapApiBodies = {};
+  let currentEventId = null;
 
-  function resetSeatmapApiBodies() {
+  function resetSeatmapApiBodies(eventId) {
+    currentEventId = eventId;
     currentSeatmapApiBodies = {};
   }
 
   function rememberSeatmapApiBody(url, body) {
+    const resource = new URL(url).pathname.split("/").at(-1);
+    if (!currentEventId || !resource.endsWith(`-${currentEventId}`)) return;
     const apiName = extractApiName(url);
     currentSeatmapApiBodies[apiName] = body;
     if (apiName.includes("availability")) currentSeatmapApiBodies.availability = body;
@@ -1603,6 +1626,7 @@ async function savePreviewSeatmapImage(page, filename) {
   let soldOutTxtCount = 0;
   let noSeatmapTxtCount = 0;
   let ignoredT120Count = 0;
+  let unsupportedVenueCount = 0;
   let discoveredTotal = 0;
   let seatmodelSidecarCount = 0;
   let seatmodelFastPathCount = 0;
@@ -1622,13 +1646,20 @@ async function savePreviewSeatmapImage(page, filename) {
     console.log(`\n=== Vorstellung ${i + 1}/${Math.max(discoveredTotal, i + 1)}: ${baseName} ===`);
     console.log(`Expected: ${meta.title} / ${meta.date} / ${meta.time} / ${meta.venue}`);
 
+    if (!KNOWN_VENUES.has(meta.venue)) {
+      unsupportedVenueCount += 1;
+      fs.writeFileSync(outputPath(`${baseName}.unsupported.json`), JSON.stringify({ ...meta, capture_status: "unsupported_venue" }, null, 2));
+      console.log(`Unsupported venue skipped: ${meta.venue}`);
+      continue;
+    }
+
     if (isPastCaptureWindow(meta)) {
       console.log("Später als T-120min vor Beginn -> komplett ignoriert");
       ignoredT120Count += 1;
       continue;
     }
 
-    if (card.isSoldOut || !card.hasTickets) {
+    if (card.isSoldOut) {
       const txtName = writeCaptureMarker(
         baseName,
         "Ausverkauft",
@@ -1652,6 +1683,7 @@ async function savePreviewSeatmapImage(page, filename) {
       continue;
     }
 
+    try {
     await ensureEventListReady(listPage, i);
 
     const clickResult = await clickEventCardByIndex(
@@ -1667,10 +1699,8 @@ async function savePreviewSeatmapImage(page, filename) {
     }
 
     if (!clickResult.ok) {
-      const markerText = clickResult.reason === "expected_event_not_found"
-        ? "Erwartete Vorstellung nicht gefunden"
-        : "Ausverkauft";
-      const captureStatus = clickResult.reason === "expected_event_not_found" ? "error" : "sold_out";
+      const markerText = clickResult.reason === "soldout" ? "Ausverkauft" : "Erfassung fehlgeschlagen";
+      const captureStatus = clickResult.reason === "soldout" ? "sold_out" : "error";
       const txtName = writeCaptureMarker(
         baseName,
         markerText,
@@ -1689,7 +1719,7 @@ async function savePreviewSeatmapImage(page, filename) {
           ticketshopEventId: null,
         }),
       );
-      if (clickResult.reason === "expected_event_not_found") {
+      if (clickResult.reason !== "soldout") {
         noSeatmapTxtCount += 1;
       } else {
         soldOutTxtCount += 1;
@@ -1700,10 +1730,18 @@ async function savePreviewSeatmapImage(page, filename) {
 
     const eventPage = clickResult.href ? detailPage : listPage;
     const ticketshopUrl = clickResult.href ? new URL(clickResult.href, START_URL).toString() : eventPage.url();
-    resetSeatmapApiBodies();
+    resetSeatmapApiBodies(extractTicketshopEventId(ticketshopUrl));
 
     if (clickResult.href) {
-      await detailPage.goto(ticketshopUrl, { waitUntil: "domcontentloaded", timeout: 60000 });
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          await detailPage.goto(ticketshopUrl, { waitUntil: "domcontentloaded", timeout: 60000 });
+          break;
+        } catch (error) {
+          if (attempt === 3) throw error;
+          console.warn(`Navigation retry ${attempt}: ${error.message}`);
+        }
+      }
       await detailPage.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {});
       await detailPage.waitForTimeout(400);
     } else {
@@ -1849,6 +1887,9 @@ async function savePreviewSeatmapImage(page, filename) {
       continue;
     }
 
+    if (await eventPage.locator("#seatmap svg [data-role='seat']").count()) {
+      throw new Error("SVG seatmap loaded but seat model is unavailable; refusing image fallback");
+    }
     await prepareSeatmap(eventPage, venue);
     await saveSeatmapImage(eventPage, outputPath(`${baseName}.png`), { returnAfter: !clickResult.href });
     writeSidecarJson(
@@ -1869,11 +1910,21 @@ async function savePreviewSeatmapImage(page, filename) {
       }),
     );
     pngCount += 1;
+    } catch (error) {
+      console.error(`Capture failed for ${baseName}: ${error.message}`);
+      writeCaptureMarker(baseName, "Erfassung fehlgeschlagen", buildSidecarPayload({
+        filenameBase: baseName, textFile: `${baseName}.txt`, captureStatus: "error",
+        titleRaw: meta.title, displayTitle: meta.title, venue: meta.venue,
+        sourceDate: meta.date, startTime: meta.time,
+      }));
+      noSeatmapTxtCount += 1;
+    }
   }
 
   const totalOutputFiles = pngCount + soldOutTxtCount + noSeatmapTxtCount;
   console.log(`\nOutput folder: ${OUTPUT_DIR}`);
   console.log(`Total events found: ${discoveredTotal}`);
+  console.log(`Unsupported venue events: ${unsupportedVenueCount}`);
   console.log(`Ignored due to T-120: ${ignoredT120Count}`);
   console.log(`PNG count: ${pngCount}`);
   console.log(`Seatmodel sidecars: ${seatmodelSidecarCount}`);
@@ -1883,4 +1934,5 @@ async function savePreviewSeatmapImage(page, filename) {
   console.log(`Total output files: ${totalOutputFiles}`);
 
   await browser.close();
+  if (noSeatmapTxtCount > 0) process.exitCode = 1;
 })();
