@@ -15,7 +15,7 @@ const RUN_TIMESTAMP = new Date()
   .replace(/\..+$/, "")
   .replace(/:/g, "-");
 const OUTPUT_DIR = path.join(OUTPUT_ROOT, RUN_TIMESTAMP);
-const SEATMODEL_VENUES = new Set(["resi", "cuv", "marstall"]);
+const SEATMODEL_VENUES = new Set(["resi", "cuv", "marstall", "marstall-salon", "aussicht"]);
 const KNOWN_VENUES = new Set(["resi", "cuv", "marstall", "marstall-salon", "aussicht"]);
 const PUBLIC_API_PREFIX = "https://public-api.eventim.com/seatmap/api/public/";
 const PLACEHOLDER_PNG_BASE64 =
@@ -1626,6 +1626,7 @@ async function savePreviewSeatmapImage(page, filename) {
   let soldOutTxtCount = 0;
   let noSeatmapTxtCount = 0;
   let ignoredT120Count = 0;
+  let unsupportedVenueCount = 0;
   let discoveredTotal = 0;
   let seatmodelSidecarCount = 0;
   let seatmodelFastPathCount = 0;
@@ -1644,6 +1645,13 @@ async function savePreviewSeatmapImage(page, filename) {
 
     console.log(`\n=== Vorstellung ${i + 1}/${Math.max(discoveredTotal, i + 1)}: ${baseName} ===`);
     console.log(`Expected: ${meta.title} / ${meta.date} / ${meta.time} / ${meta.venue}`);
+
+    if (!KNOWN_VENUES.has(meta.venue)) {
+      unsupportedVenueCount += 1;
+      fs.writeFileSync(outputPath(`${baseName}.unsupported.json`), JSON.stringify({ ...meta, capture_status: "unsupported_venue" }, null, 2));
+      console.log(`Unsupported venue skipped: ${meta.venue}`);
+      continue;
+    }
 
     if (isPastCaptureWindow(meta)) {
       console.log("Später als T-120min vor Beginn -> komplett ignoriert");
@@ -1916,6 +1924,7 @@ async function savePreviewSeatmapImage(page, filename) {
   const totalOutputFiles = pngCount + soldOutTxtCount + noSeatmapTxtCount;
   console.log(`\nOutput folder: ${OUTPUT_DIR}`);
   console.log(`Total events found: ${discoveredTotal}`);
+  console.log(`Unsupported venue events: ${unsupportedVenueCount}`);
   console.log(`Ignored due to T-120: ${ignoredT120Count}`);
   console.log(`PNG count: ${pngCount}`);
   console.log(`Seatmodel sidecars: ${seatmodelSidecarCount}`);
