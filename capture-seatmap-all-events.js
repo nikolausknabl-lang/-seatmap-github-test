@@ -451,6 +451,9 @@ async function writeSeatmodelSidecar(page, filenameBase, {
       apiMapping,
     });
 
+    if (!payload.has_current_area || !payload.seats.length) {
+      throw new Error("Seatmap model contains no seats; refusing an empty measurement");
+    }
     fs.writeFileSync(sidecarPath, `${JSON.stringify(payload, null, 2)}\n`);
     console.log(`Seatmodel-Sidecar gespeichert: ${sidecarPath}`);
     return sidecarPath;
@@ -575,7 +578,7 @@ async function waitForSeatmapOrPreview(page, timeout = 12000) {
       }
 
       const bodyText = document.body?.innerText || "";
-      const hasLeaflet = !!document.querySelector(".leaflet-container");
+      const hasLeaflet = !!document.querySelector(".leaflet-container, #seatmap[ready='true'] svg [data-role='seat']");
       const hasCanvas = !!document.querySelector(".leaflet-container canvas, canvas");
       const hasPreviewHeading = /Saalplan-Vorschau|Seating chart preview/i.test(bodyText);
       const hasPlatzgruppe = /Platzgruppe/i.test(bodyText);
@@ -643,7 +646,7 @@ async function ensureEventListReady(page, index) {
 async function clickMoreIfPossible(page) {
   const beforeCards = await getEventCards(page);
 
-  const btn = page.locator("button.evt-lm-btn").last();
+  const btn = page.locator("#moreEventsButton, button.evt-lm-btn").last();
 
   if (await btn.count() === 0) {
     console.log("Kein Mehr-Button gefunden");
@@ -1025,7 +1028,7 @@ async function clickEventCardByIndex(page, index, expectedMeta) {
       };
     }
 
-    if (card.isSoldOut || !card.hasTickets) {
+    if (card.isSoldOut) {
       return {
         ok: false,
         reason: "soldout",
@@ -1628,7 +1631,7 @@ async function savePreviewSeatmapImage(page, filename) {
       continue;
     }
 
-    if (card.isSoldOut || !card.hasTickets) {
+    if (card.isSoldOut) {
       const txtName = writeCaptureMarker(
         baseName,
         "Ausverkauft",
@@ -1652,6 +1655,7 @@ async function savePreviewSeatmapImage(page, filename) {
       continue;
     }
 
+    try {
     await ensureEventListReady(listPage, i);
 
     const clickResult = await clickEventCardByIndex(
@@ -1667,10 +1671,8 @@ async function savePreviewSeatmapImage(page, filename) {
     }
 
     if (!clickResult.ok) {
-      const markerText = clickResult.reason === "expected_event_not_found"
-        ? "Erwartete Vorstellung nicht gefunden"
-        : "Ausverkauft";
-      const captureStatus = clickResult.reason === "expected_event_not_found" ? "error" : "sold_out";
+      const markerText = clickResult.reason === "soldout" ? "Ausverkauft" : "Erfassung fehlgeschlagen";
+      const captureStatus = clickResult.reason === "soldout" ? "sold_out" : "error";
       const txtName = writeCaptureMarker(
         baseName,
         markerText,
@@ -1689,7 +1691,7 @@ async function savePreviewSeatmapImage(page, filename) {
           ticketshopEventId: null,
         }),
       );
-      if (clickResult.reason === "expected_event_not_found") {
+      if (clickResult.reason !== "soldout") {
         noSeatmapTxtCount += 1;
       } else {
         soldOutTxtCount += 1;
@@ -1703,7 +1705,15 @@ async function savePreviewSeatmapImage(page, filename) {
     resetSeatmapApiBodies();
 
     if (clickResult.href) {
-      await detailPage.goto(ticketshopUrl, { waitUntil: "domcontentloaded", timeout: 60000 });
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          await detailPage.goto(ticketshopUrl, { waitUntil: "domcontentloaded", timeout: 60000 });
+          break;
+        } catch (error) {
+          if (attempt === 3) throw error;
+          console.warn(`Navigation retry ${attempt}: ${error.message}`);
+        }
+      }
       await detailPage.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {});
       await detailPage.waitForTimeout(400);
     } else {
@@ -1849,6 +1859,9 @@ async function savePreviewSeatmapImage(page, filename) {
       continue;
     }
 
+    if (await eventPage.locator("#seatmap svg [data-role='seat']").count()) {
+      throw new Error("SVG seatmap loaded but seat model is unavailable; refusing image fallback");
+    }
     await prepareSeatmap(eventPage, venue);
     await saveSeatmapImage(eventPage, outputPath(`${baseName}.png`), { returnAfter: !clickResult.href });
     writeSidecarJson(
@@ -1869,6 +1882,15 @@ async function savePreviewSeatmapImage(page, filename) {
       }),
     );
     pngCount += 1;
+    } catch (error) {
+      console.error(`Capture failed for ${baseName}: ${error.message}`);
+      writeCaptureMarker(baseName, "Erfassung fehlgeschlagen", buildSidecarPayload({
+        filenameBase: baseName, textFile: `${baseName}.txt`, captureStatus: "error",
+        titleRaw: meta.title, displayTitle: meta.title, venue: meta.venue,
+        sourceDate: meta.date, startTime: meta.time,
+      }));
+      noSeatmapTxtCount += 1;
+    }
   }
 
   const totalOutputFiles = pngCount + soldOutTxtCount + noSeatmapTxtCount;
