@@ -1844,7 +1844,16 @@ async function savePreviewSeatmapImage(page, filename) {
     }
 
     const displayTitle = await readDisplayTitle(eventPage, meta.title);
-    const seatmapApiBodies = await waitForSeatmapApiBodies(() => currentSeatmapApiBodies, 5000);
+    let seatmapApiBodies = await waitForSeatmapApiBodies(() => currentSeatmapApiBodies, 5000);
+    // Some public availability responses arrive with their expired flag set.
+    // Reopen the same public event once to give the shop a fresh request.
+    if (seatmapApiBodies.availability?.expired === true) {
+      console.warn(`Expired inventory for ${baseName}; refreshing the event once`);
+      resetSeatmapApiBodies(extractTicketshopEventId(ticketshopUrl));
+      await eventPage.reload({ waitUntil: "domcontentloaded", timeout: 60000 });
+      await waitForSeatmapOrPreview(eventPage, 12000);
+      seatmapApiBodies = await waitForSeatmapApiBodies(() => currentSeatmapApiBodies, 10000);
+    }
     const seatmodelSidecarPath = await writeSeatmodelSidecar(eventPage, baseName, {
       venue,
       displayTitle,
