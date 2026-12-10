@@ -1583,12 +1583,16 @@ async function savePreviewSeatmapImage(page, filename) {
   ensureOutputDir();
 
   let currentSeatmapApiBodies = {};
+  let currentEventId = null;
 
-  function resetSeatmapApiBodies() {
+  function resetSeatmapApiBodies(eventId) {
+    currentEventId = eventId;
     currentSeatmapApiBodies = {};
   }
 
   function rememberSeatmapApiBody(url, body) {
+    const resource = new URL(url).pathname.split("/").at(-1);
+    if (!currentEventId || !resource.endsWith(`-${currentEventId}`)) return;
     const apiName = extractApiName(url);
     currentSeatmapApiBodies[apiName] = body;
     if (apiName.includes("availability")) currentSeatmapApiBodies.availability = body;
@@ -1712,7 +1716,7 @@ async function savePreviewSeatmapImage(page, filename) {
 
     const eventPage = clickResult.href ? detailPage : listPage;
     const ticketshopUrl = clickResult.href ? new URL(clickResult.href, START_URL).toString() : eventPage.url();
-    resetSeatmapApiBodies();
+    resetSeatmapApiBodies(extractTicketshopEventId(ticketshopUrl));
 
     if (clickResult.href) {
       for (let attempt = 1; attempt <= 3; attempt++) {
