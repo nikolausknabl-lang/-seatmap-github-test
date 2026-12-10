@@ -1,6 +1,9 @@
+import { decodeInventory } from "./seatmodel-api.js";
 import { chromium } from "playwright";
 import fs from "fs";
 import path from "path";
+
+process.env.TZ = "Europe/Berlin";
 
 const START_URL = "https://tickets.staatstheater.bayern/rth.webshop/";
 const MAX_EVENTS = Number(process.env.MAX_EVENTS || 999);
@@ -184,7 +187,7 @@ async function writeSeatmodelSidecar(page, filenameBase, {
   const sidecarPath = outputPath(`${filenameBase}.seatmodel.json`);
 
   try {
-    const payload = await page.evaluate((context) => {
+    let payload = await page.evaluate((context) => {
       const { apiAvailability = null, apiMapping = null } = context || {};
 
       function normalize(text) {
@@ -451,6 +454,12 @@ async function writeSeatmodelSidecar(page, filenameBase, {
       apiMapping,
     });
 
+    if (!payload.seats.length && apiMapping && apiAvailability) {
+      const seats = decodeInventory(apiMapping, apiAvailability, payload.priceCategoryInfos);
+      payload = { ...payload, seats, seats_count: seats.length, has_current_area: true,
+        capture_mode: "svg_api_inventory", unique_seat_ids: new Set(seats.map(s => s.seat_id)).size };
+      console.log(`SVG inventory decoded: ${seats.length} seats, ${seats.filter(s => s.availability === 1).length} free, ${seats.filter(s => s.availability === 2).length} unavailable`);
+    }
     if (!payload.has_current_area || !payload.seats.length) {
       throw new Error("Seatmap model contains no seats; refusing an empty measurement");
     }
@@ -752,7 +761,7 @@ async function getEventCards(page) {
       title = title.replace(/\s+/g, " ").trim() || "Vorstellung";
 
       const date = dateMatch
-        ? `${dateMatch[3] || new Date().getFullYear()}-${dateMatch[2].padStart(2, "0")}-${dateMatch[1].padStart(2, "0")}`
+        ? `${dateMatch[3] || (new Date().getFullYear() + (Number(dateMatch[2]) < new Date().getMonth() + 1 - 6 ? 1 : 0))}-${dateMatch[2].padStart(2, "0")}-${dateMatch[1].padStart(2, "0")}`
         : "date-unknown";
 
       const time = timeMatch ? timeMatch[1].replace(":", "-") : "time-unknown";
@@ -959,7 +968,7 @@ async function clickEventCardByIndex(page, index, expectedMeta) {
       title = title.replace(/\s+/g, " ").trim() || "Vorstellung";
 
       const date = dateMatch
-        ? `${dateMatch[3] || new Date().getFullYear()}-${dateMatch[2].padStart(2, "0")}-${dateMatch[1].padStart(2, "0")}`
+        ? `${dateMatch[3] || (new Date().getFullYear() + (Number(dateMatch[2]) < new Date().getMonth() + 1 - 6 ? 1 : 0))}-${dateMatch[2].padStart(2, "0")}-${dateMatch[1].padStart(2, "0")}`
         : "date-unknown";
 
       const time = timeMatch ? timeMatch[1].replace(":", "-") : "time-unknown";
@@ -1178,7 +1187,7 @@ function extractEventMeta(blockText, venueKey) {
   }
 
   const date = dateMatch
-    ? `${dateMatch[3] || new Date().getFullYear()}-${dateMatch[2].padStart(2, "0")}-${dateMatch[1].padStart(2, "0")}`
+    ? `${dateMatch[3] || (new Date().getFullYear() + (Number(dateMatch[2]) < new Date().getMonth() + 1 - 6 ? 1 : 0))}-${dateMatch[2].padStart(2, "0")}-${dateMatch[1].padStart(2, "0")}`
     : "date-unknown";
 
   const time = timeMatch ? timeMatch[1].replace(":", "-") : "time-unknown";
@@ -1566,6 +1575,7 @@ async function savePreviewSeatmapImage(page, filename) {
   const context = await browser.newContext({
     viewport: { width: 1600, height: 1200 },
     deviceScaleFactor: 4,
+    timezoneId: "Europe/Berlin",
   });
 
   const listPage = await context.newPage();

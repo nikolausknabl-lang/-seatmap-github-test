@@ -2,6 +2,10 @@ name: Seatmap Screenshot Test
 
 on:
   workflow_dispatch:
+    inputs:
+      max_events:
+        default: "999"
+        required: false
 
 jobs:
   screenshot:
@@ -23,6 +27,8 @@ jobs:
           npx playwright install chromium
 
       - name: Run screenshot test
+        env:
+          MAX_EVENTS: ${{ inputs.max_events }}
         run: |
           node capture-seatmap-all-events.js
 
