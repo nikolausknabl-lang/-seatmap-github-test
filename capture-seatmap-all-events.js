@@ -456,11 +456,17 @@ async function writeSeatmodelSidecar(page, filenameBase, {
 
     if (!payload.seats.length && apiMapping && apiAvailability) {
       const seats = decodeInventory(apiMapping, apiAvailability, payload.priceCategoryInfos);
-      payload = { ...payload, seats, seats_count: seats.length, has_current_area: true,
-        capture_mode: "svg_api_inventory", unique_seat_ids: new Set(seats.map(s => s.seat_id)).size };
+      payload = { ...payload, seats, seats_count: seats.length, has_api_inventory: true,
+        capture_mode: "svg_api_inventory", unique_seat_ids: new Set(seats.map(s => s.seat_id)).size,
+        public_free: seats.filter(s => s.availability === 1).length,
+        public_sold: seats.filter(s => s.availability === 2).length,
+        public_sale_total: seats.filter(s => s.availability === 1 || s.availability === 2).length,
+        displayed_total: seats.filter(s => s.displayed).length, dom_total: seats.length,
+        availability_counts: seats.reduce((counts, s) => { counts[s.availability] = (counts[s.availability] || 0) + 1; return counts; }, {}),
+      };
       console.log(`SVG inventory decoded: ${seats.length} seats, ${seats.filter(s => s.availability === 1).length} free, ${seats.filter(s => s.availability === 2).length} unavailable`);
     }
-    if (!payload.has_current_area || !payload.seats.length) {
+    if ((!payload.has_current_area && !payload.has_api_inventory) || !payload.seats.length) {
       throw new Error("Seatmap model contains no seats; refusing an empty measurement");
     }
     fs.writeFileSync(sidecarPath, `${JSON.stringify(payload, null, 2)}\n`);
