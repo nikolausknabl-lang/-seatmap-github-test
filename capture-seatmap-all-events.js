@@ -1915,4 +1915,5 @@ async function savePreviewSeatmapImage(page, filename) {
   console.log(`Total output files: ${totalOutputFiles}`);
 
   await browser.close();
+  if (noSeatmapTxtCount > 0) process.exitCode = 1;
 })();
