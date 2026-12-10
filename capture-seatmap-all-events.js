@@ -457,7 +457,7 @@ async function writeSeatmodelSidecar(page, filenameBase, {
     if (!payload.seats.length && apiMapping && apiAvailability) {
       const seats = decodeInventory(apiMapping, apiAvailability, payload.priceCategoryInfos);
       payload = { ...payload, seats, seats_count: seats.length, has_api_inventory: true,
-        capture_mode: "svg_api_inventory", unique_seat_ids: new Set(seats.map(s => s.seat_id)).size,
+        capture_mode: "svg_api_inventory", schema_version: 2, unique_seat_ids: new Set(seats.map(s => s.seat_id)).size,
         public_free: seats.filter(s => s.availability === 1).length,
         public_sold: seats.filter(s => s.availability === 2).length,
         public_sale_total: seats.filter(s => s.availability === 1 || s.availability === 2).length,
