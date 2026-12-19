@@ -482,7 +482,7 @@ async function waitForSeatmapApiBodies(getBodies, timeout = 5000) {
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeout) {
     const bodies = getBodies() || {};
-    if (bodies.availability && bodies.mapping) {
+    if (bodies.availability && bodies.mapping && bodies.availability.expired !== true) {
       return bodies;
     }
     await new Promise((resolve) => setTimeout(resolve, 100));
