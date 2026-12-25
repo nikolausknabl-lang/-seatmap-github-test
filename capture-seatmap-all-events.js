@@ -1,4 +1,4 @@
-import { decodeInventory } from "./seatmodel-api.js";
+import { captureSeatmodelWithRetry, decodeInventory } from "./seatmodel-api.js";
 import { chromium } from "playwright";
 import fs from "fs";
 import path from "path";
@@ -1611,9 +1611,13 @@ async function savePreviewSeatmapImage(page, filename) {
       const url = response.url();
       if (!url.startsWith(PUBLIC_API_PREFIX)) return;
 
+      const targetBodies = currentSeatmapApiBodies;
       try {
         const body = await response.json();
-        rememberSeatmapApiBody(url, body);
+        // A response being decoded before a reload must not overwrite its fresh inventory.
+        if (targetBodies === currentSeatmapApiBodies && response.ok()) {
+          rememberSeatmapApiBody(url, body);
+        }
       } catch {
         // Ignore malformed or non-JSON responses.
       }
@@ -1844,28 +1848,57 @@ async function savePreviewSeatmapImage(page, filename) {
     }
 
     const displayTitle = await readDisplayTitle(eventPage, meta.title);
-    let seatmapApiBodies = await waitForSeatmapApiBodies(() => currentSeatmapApiBodies, 5000);
-    // Some public availability responses arrive with their expired flag set.
-    // Reopen the same public event once to give the shop a fresh request.
-    if (seatmapApiBodies.availability?.expired === true) {
-      console.warn(`Expired inventory for ${baseName}; refreshing the event once`);
-      resetSeatmapApiBodies(extractTicketshopEventId(ticketshopUrl));
-      await eventPage.reload({ waitUntil: "domcontentloaded", timeout: 60000 });
-      await waitForSeatmapOrPreview(eventPage, 12000);
-      seatmapApiBodies = await waitForSeatmapApiBodies(() => currentSeatmapApiBodies, 10000);
+    const svgSeatSelector = "#seatmap svg [data-role='seat']";
+    const publicApiRoute = `${PUBLIC_API_PREFIX}**`;
+    let retryRouteInstalled = false;
+    const freshInventoryRoute = async (route) => {
+      // Playwright routing disables the browser HTTP cache. Request revalidation
+      // at upstream caches as well, without changing the Eventim resource URL.
+      await route.continue({
+        headers: {
+          ...route.request().headers(),
+          "cache-control": "no-cache",
+          pragma: "no-cache",
+        },
+      });
+    };
+    let seatmodelResult;
+    try {
+      seatmodelResult = await captureSeatmodelWithRetry({
+        getBodies: (attempt) => waitForSeatmapApiBodies(
+          () => currentSeatmapApiBodies, attempt === 1 ? 5000 : 12000,
+        ),
+        hasSvg: async () => (await eventPage.locator(svgSeatSelector).count()) > 0,
+        writeSidecar: (bodies) => writeSeatmodelSidecar(eventPage, baseName, {
+          venue,
+          displayTitle,
+          titleRaw: displayTitle || meta.title,
+          normalizedTitle: normalizeTitle(displayTitle || meta.title),
+          sourceDate: meta.date,
+          startTime: meta.time,
+          ticketshopUrl,
+          ticketshopEventId: extractTicketshopEventId(ticketshopUrl),
+          apiAvailability: bodies.availability || null,
+          apiMapping: bodies.mapping || null,
+        }),
+        refresh: async (attempt) => {
+          if (!retryRouteInstalled) {
+            await eventPage.route(publicApiRoute, freshInventoryRoute);
+            retryRouteInstalled = true;
+          }
+          await eventPage.waitForTimeout(1000 * (attempt - 1));
+          resetSeatmapApiBodies(extractTicketshopEventId(ticketshopUrl));
+          await eventPage.reload({ waitUntil: "domcontentloaded", timeout: 20000 });
+          await waitForSeatmapOrPreview(eventPage, 12000);
+        },
+        onRetry: (attempt, reason) => console.warn(
+          `Seatmodel retry ${attempt}/4 for ${baseName}: ${reason}`,
+        ),
+      });
+    } finally {
+      if (retryRouteInstalled) await eventPage.unroute(publicApiRoute, freshInventoryRoute);
     }
-    const seatmodelSidecarPath = await writeSeatmodelSidecar(eventPage, baseName, {
-      venue,
-      displayTitle,
-      titleRaw: displayTitle || meta.title,
-      normalizedTitle: normalizeTitle(displayTitle || meta.title),
-      sourceDate: meta.date,
-      startTime: meta.time,
-      ticketshopUrl,
-      ticketshopEventId: extractTicketshopEventId(ticketshopUrl),
-      apiAvailability: seatmapApiBodies.availability || null,
-      apiMapping: seatmapApiBodies.mapping || null,
-    });
+    const seatmodelSidecarPath = seatmodelResult.sidecar;
 
     if (seatmodelSidecarPath) {
       seatmodelSidecarCount += 1;
@@ -1896,8 +1929,8 @@ async function savePreviewSeatmapImage(page, filename) {
       continue;
     }
 
-    if (await eventPage.locator("#seatmap svg [data-role='seat']").count()) {
-      throw new Error("SVG seatmap loaded but seat model is unavailable; refusing image fallback");
+    if (seatmodelResult.svgSeen || seatmodelResult.retryReason || await eventPage.locator(svgSeatSelector).count()) {
+      throw new Error(`Seat model unavailable after ${seatmodelResult.attempts} attempts (${seatmodelResult.retryReason || "invalid SVG inventory"}); refusing image fallback`);
     }
     await prepareSeatmap(eventPage, venue);
     await saveSeatmapImage(eventPage, outputPath(`${baseName}.png`), { returnAfter: !clickResult.href });
