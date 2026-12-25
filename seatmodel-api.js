@@ -52,3 +52,35 @@ export function decodeInventory(mapping, availability, priceCategories = []) {
       displayed: publicSeat, mapping_tuple: row.tuple };
   });
 }
+
+// Never turn an expired or incomplete SVG inventory into a measurement.
+// Retry just this event; a permanently unavailable inventory remains an error.
+export async function captureSeatmodelWithRetry({
+  getBodies, writeSidecar, hasSvg, refresh, onRetry = () => {},
+  maxAttempts = 4,
+}) {
+  let svgSeen = false;
+  let retryReason = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (attempt > 1) {
+      onRetry(attempt, retryReason);
+      try {
+        await refresh(attempt);
+      } catch (error) {
+        retryReason = `refresh failed: ${error.message}`;
+        continue;
+      }
+    }
+    const bodies = await getBodies(attempt);
+    svgSeen = svgSeen || await hasSvg();
+    if (bodies.availability?.expired === true) {
+      retryReason = "expired availability";
+      continue;
+    }
+    const sidecar = await writeSidecar(bodies);
+    if (sidecar) return { sidecar, svgSeen, attempts: attempt };
+    if (!svgSeen && !retryReason) return { sidecar: null, svgSeen, attempts: attempt };
+    retryReason = "seat model unavailable or invalid";
+  }
+  return { sidecar: null, svgSeen, attempts: maxAttempts, retryReason };
+}
